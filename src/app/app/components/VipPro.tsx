@@ -5,7 +5,7 @@
 // earned tiers (VIP Elite / Merchant / Founder…) are NOT sold here — they require
 // Elite recognition / Zone verification elsewhere; this surface subscribes to the
 // STANDARD tier only. Keeps the ADR-007 dual-mode guard.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { TEC_COLORS } from '@yasser172/tec-ui';
 import {
   isHubNavigation,
@@ -76,6 +76,12 @@ export default function VipPro() {
   }, []);
 
   const [status, setStatus]   = useState<string>('');
+  // One payment at a time. The ref is set synchronously, so a second tap in the same
+  // tick is refused before any record exists (each record gets its own idempotency
+  // key at the BFF, so two taps would otherwise be two payments). `busy` disables the
+  // button for as long as this payment's own request runs.
+  const inFlight = useRef(false);
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -86,6 +92,7 @@ export default function VipPro() {
   }, []);
 
   const handleSubscribe = async () => {
+    if (inFlight.current) return;
     const { id, name, price } = VIP_STANDARD;
 
     // ── ADR-007 guard — ALWAYS before touching window.Pi ──
@@ -95,17 +102,24 @@ export default function VipPro() {
     }
 
     // ── Mode 2: standalone Pi Browser payment ──
-    setStatus('Creating payment…');
-    const internalId = await createPaymentRecord(price, id, name);
-    if (!internalId) { setStatus('Could not start payment.'); return; }
+    inFlight.current = true;
+    setBusy(true);
+    try {
+      setStatus('Creating payment…');
+      const internalId = await createPaymentRecord(price, id, name);
+      if (!internalId) { setStatus('Could not start payment.'); return; }
 
-    setStatus('Awaiting Pi approval…');
-    const result = await createU2APayment(price, name, { item_id: id }, internalId);
-    setStatus(
-      result.success ? `✅ Subscribed — txid ${result.txid}` :
-      result.status === 'cancelled' ? 'Payment cancelled.' :
-      `❌ ${result.message ?? 'Payment failed.'}`,
-    );
+      setStatus('Awaiting Pi approval…');
+      const result = await createU2APayment(price, name, { item_id: id }, internalId);
+      setStatus(
+        result.success ? `✅ Subscribed — txid ${result.txid}` :
+        result.status === 'cancelled' ? 'Payment cancelled.' :
+        `❌ ${result.message ?? 'Payment failed.'}`,
+      );
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
   };
 
   if (isSubscribed) {
@@ -162,10 +176,12 @@ export default function VipPro() {
       </p>
       <button
         onClick={handleSubscribe}
+        disabled={busy}
+        aria-busy={busy}
         style={{
           background: `linear-gradient(135deg, ${TEC_COLORS.gold}, ${TEC_COLORS.goldDark})`,
           color: '#0a0800', border: 'none', borderRadius: 10,
-          padding: '11px 20px', fontWeight: 700, cursor: 'pointer',
+          padding: '11px 20px', fontWeight: 700, cursor: busy ? 'default' : 'pointer', opacity: busy ? 0.6 : 1,
         }}>
         Subscribe with Pi
       </button>
