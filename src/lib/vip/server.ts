@@ -3,6 +3,7 @@ import {
   type Tier, type VipTier, type TierSource, type Benefit,
 } from './membership';
 import { gatewayFetch } from '@/lib/gateway-fetch';
+import { gatewayCredentials, type VerifiedSession } from '@/lib/auth/verified-session';
 
 // Server-only VIP backend access (C-128). Calls the real VIP read-surface
 // (identity-service) via the gateway with the inter-service key, and maps the
@@ -11,10 +12,11 @@ import { gatewayFetch } from '@/lib/gateway-fetch';
 // (API_GATEWAY_URL) — never shipped to the client.
 const GW = process.env.API_GATEWAY_URL ?? '';
 
-const gwHeaders = () => ({
+// About the person's own data: their token, so the service checks the owner itself. Public: the internal key.
+const gwHeaders = (who: VerifiedSession | null = null) => ({
   'Content-Type': 'application/json',
   'x-request-id': crypto.randomUUID(),
-  ...(process.env.INTERNAL_SECRET && { 'x-internal-key': process.env.INTERNAL_SECRET }),
+  ...gatewayCredentials(who),
 });
 
 // backend (vip_tier_defs) → frontend Tier. Benefits name the OWNING app that
@@ -45,11 +47,12 @@ export interface ResolvedMembership {
 // the tier ladder is legitimate product content, but membership is the user's own
 // data — with no session / an unreachable backend, currentTier is null (never a
 // fabricated "STANDARD"). `owner` is derived from the session by the BFF (P6).
-export async function resolveMembership(owner: string | null): Promise<ResolvedMembership> {
+export async function resolveMembership(who: VerifiedSession | null): Promise<ResolvedMembership> {
+  const owner = who?.username ?? null;
   if (GW && owner) {
     try {
       const res = await gatewayFetch(`${GW}/api/identity/vip/membership/${encodeURIComponent(owner)}`, {
-        headers: gwHeaders(), cache: 'no-store',
+        headers: gwHeaders(who), cache: 'no-store',
       });
       if (res.ok) {
         const data = await res.json().catch(() => ({}));
